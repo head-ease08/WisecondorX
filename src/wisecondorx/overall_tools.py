@@ -45,7 +45,7 @@ def scale_sample(sample, from_size, to_size):
     for chr_name in sample:
         chr_data = sample[chr_name]
         new_len = int(np.ceil(len(chr_data) / float(scale)))
-        scaled_chr = np.zeros(new_len, dtype=np.int32)
+        scaled_chr = np.zeros(new_len, dtype=chr_data.dtype)
         for i in range(new_len):
             scaled_chr[i] = np.sum(
                 chr_data[int(i * scale) : int(i * scale + scale)]

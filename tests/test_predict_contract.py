@@ -6,6 +6,16 @@ from tests._test_utils import make_ref_arrays, make_sample
 
 
 class TestPredictContract(unittest.TestCase):
+    def test_scale_sample_preserves_fractional_weighted_counts(self):
+        from wisecondorx.overall_tools import scale_sample
+
+        scaled = scale_sample(
+            {"1": np.array([0.2, 0.7, 1.3])}, from_size=1000, to_size=2000
+        )
+
+        np.testing.assert_allclose(scaled["1"], [0.9, 1.3])
+        self.assertTrue(np.issubdtype(scaled["1"].dtype, np.floating))
+
     def test_predict_normalize_accepts_reference_contract_autosomes(self):
         from wisecondorx.predict_control import normalize
 

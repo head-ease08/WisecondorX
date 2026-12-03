@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import patch
 
@@ -9,9 +10,12 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+import typer
 
 from wisecondorx.convert import (
     ConvertOutput,
+    _bam_sample_id,
+    _read_fetal_weights,
     load_convert_output,
     wcx_convert,
 )
@@ -44,6 +48,9 @@ class FakeAlignmentFile:
         self.mapped = 3
         self.unmapped = 1
         self.nocoordinate = 0
+        self.header = SimpleNamespace(
+            to_dict=lambda: {"RG": [{"ID": "rg1", "SM": "sample1"}]}
+        )
 
     def fetch(self, chromosome: str) -> Any:
         reads = {
@@ -91,6 +98,149 @@ class FakeAlignmentFileChr10:
 
 class TestConvertOutputFormats(unittest.TestCase):
     """Tests for coordinate/format conversion in WisecondorX convert."""
+
+    def test_convert_weights_bins_by_fetal_probability(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            infile = Path(tmpdir) / "in.bam"
+            infile.touch()
+            read_table = Path(tmpdir) / "reads.csv"
+            pd.DataFrame(
+                {
+                    "sample_id": ["sample1"] * 4,
+                    "chrom": ["chr1", "1", "chr1", "chrX"],
+                    "start": [5, 150, 50, 25],
+                    "is_valid_em": [True, True, False, True],
+                    "p_fetal_em": [0.8, 0.25, 0.99, 0.6],
+                }
+            ).to_csv(read_table, index=False)
+            prefix = Path(tmpdir) / "weighted"
+
+            with (
+                patch(
+                    "wisecondorx.convert.pysam.AlignmentFile",
+                    FakeAlignmentFile,
+                ),
+                patch("wisecondorx.convert.pysam.index"),
+            ):
+                wcx_convert(
+                    infile=infile,
+                    prefix=prefix,
+                    binsize=100,
+                    threads=1,
+                    out_format=ConvertOutput.BOTH,
+                    read_table=read_table,
+                )
+
+            with np.load(Path(f"{prefix}.npz"), allow_pickle=True) as out:
+                counts = out["sample"].item()
+                self.assertEqual(counts["1"].dtype, np.float64)
+                np.testing.assert_allclose(counts["1"][:2], [0.8, 0.25])
+                np.testing.assert_allclose(counts["23"][0], 0.6)
+                quality = out["quality"].item()
+                self.assertAlmostEqual(quality["weighted_fetal_reads"], 1.65)
+                self.assertIsNone(quality["filter_mapq"])
+
+            parquet_counts, _ = load_convert_output(
+                Path(f"{prefix}.parquet")
+            )
+            np.testing.assert_allclose(parquet_counts["1"][:2], [0.8, 0.25])
+
+    def test_read_fetal_weights_rejects_probability_outside_unit_interval(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            read_table = Path(tmpdir) / "reads.csv"
+            pd.DataFrame(
+                {
+                    "sample_id": ["sample1"],
+                    "chrom": ["chr1"],
+                    "start": [5],
+                    "is_valid_em": [True],
+                    "p_fetal_em": [1.01],
+                }
+            ).to_csv(read_table, index=False)
+
+            with self.assertRaises(typer.BadParameter):
+                _read_fetal_weights(
+                    read_table, 100, {"1": 300}, "sample1"
+                )
+
+    def test_read_fetal_weights_rejects_missing_chromosome(self):
+        for chrom in ("", None):
+            with self.subTest(chrom=chrom), tempfile.TemporaryDirectory() as tmpdir:
+                read_table = Path(tmpdir) / "reads.csv"
+                pd.DataFrame(
+                    {
+                        "sample_id": ["sample1"],
+                        "chrom": [chrom],
+                        "start": [5],
+                        "is_valid_em": [True],
+                        "p_fetal_em": [0.5],
+                    }
+                ).to_csv(read_table, index=False)
+
+                with self.assertRaisesRegex(typer.BadParameter, "chrom must be set"):
+                    _read_fetal_weights(read_table, 100, {"1": 300}, "sample1")
+
+    def test_read_fetal_weights_rejects_zero_total_weight(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            read_table = Path(tmpdir) / "reads.csv"
+            pd.DataFrame(
+                {
+                    "sample_id": ["sample1"],
+                    "chrom": ["chr1"],
+                    "start": [5],
+                    "is_valid_em": [True],
+                    "p_fetal_em": [0.0],
+                }
+            ).to_csv(read_table, index=False)
+
+            with self.assertRaises(typer.BadParameter):
+                _read_fetal_weights(
+                    read_table, 100, {"1": 300}, "sample1"
+                )
+
+    def test_read_fetal_weights_rejects_sample_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            read_table = Path(tmpdir) / "reads.csv"
+            pd.DataFrame(
+                {
+                    "sample_id": ["sample1"],
+                    "chrom": ["chr1"],
+                    "start": [5],
+                    "is_valid_em": [True],
+                    "p_fetal_em": [0.5],
+                }
+            ).to_csv(read_table, index=False)
+
+            with self.assertRaises(typer.BadParameter):
+                _read_fetal_weights(read_table, 100, {"1": 300}, "sample2")
+
+    def test_read_fetal_weights_preserves_leading_zero_sample_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            read_table = Path(tmpdir) / "reads.csv"
+            pd.DataFrame(
+                {
+                    "sample_id": ["00123"],
+                    "chrom": ["chr1"],
+                    "start": [5],
+                    "is_valid_em": [True],
+                    "p_fetal_em": [0.5],
+                }
+            ).to_csv(read_table, index=False)
+
+            counts, _ = _read_fetal_weights(
+                read_table, 100, {"1": 300}, "00123"
+            )
+            self.assertAlmostEqual(counts["1"][0], 0.5)
+
+    def test_bam_sample_id_rejects_unlabelled_read_group(self):
+        bam = SimpleNamespace(
+            header=SimpleNamespace(
+                to_dict=lambda: {"RG": [{"ID": "rg1", "SM": "sample1"}, {"ID": "rg2"}]}
+            )
+        )
+
+        with self.assertRaises(typer.BadParameter):
+            _bam_sample_id(bam)
 
     def test_convert_writes_legacy_npz_contract(self):
         """Verify wcx_convert output conforms to the legacy .npz contract."""

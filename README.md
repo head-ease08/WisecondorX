@@ -85,6 +85,9 @@ wisecondorx convert input.bam/cram output_prefix [--optional arguments]
 | `--normdup`                    | Use this flag to avoid duplicate removal                                                                                                                                                                 |
 | `--threads x`                  | Number of threads for per-chromosome parallel conversion (default: all available CPU cores)                                                                                                            |
 | `--out-format x`               | Output format for conversion results: `npz` (default), `parquet`, or `both`. Parquet writes a single `prefix.parquet` file with flat count rows (`chr`, `bin`, `count`) and embedded metadata      |
+| `--read-table x`               | Optional per-read CSV for soft fetal weighting. Requires `sample_id`, `chrom`, zero-based `start`, `is_valid_em`, and `p_fetal_em`; valid rows contribute `p_fetal_em` to the bin containing `start`. Output counts are floating point. |
+
+When `--read-table` is used, the table's single `sample_id` must match the one sample (`SM`) in every BAM read group; the BAM supplies chromosome lengths. Rows with `is_valid_em=false` are excluded; non-standard chromosomes are ignored. This mode consumes the table's scored rows directly and does not reapply BAM mapping-quality, proper-pair, or duplicate filters, so those filters must be handled consistently when generating the table. Conversion fails if there are no positive fetal weights.
 
 &rarr; Bash recipe at `docs/include/pipeline/convert.sh`
 
