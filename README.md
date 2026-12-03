@@ -89,6 +89,33 @@ wisecondorx convert input.bam/cram output_prefix [--optional arguments]
 
 When `--read-table` is used, the table's single `sample_id` must match the one sample (`SM`) in every BAM read group; the BAM supplies chromosome lengths. Rows with `is_valid_em=false` are excluded; non-standard chromosomes are ignored. This mode consumes the table's scored rows directly and does not reapply BAM mapping-quality, proper-pair, or duplicate filters, so those filters must be handled consistently when generating the table. Conversion fails if there are no positive fetal weights.
 
+#### Soft fetal-weighted conversion
+
+Create one CSV per BAM with at least these columns (`start` is zero-based):
+
+```csv
+sample_id,chrom,start,is_valid_em,p_fetal_em
+SAMPLE_01,chr1,12000,true,0.84
+SAMPLE_01,chr1,18500,false,0.31
+```
+
+Run the converter using the aligned BAM and its matching table:
+
+```bash
+wisecondorx convert sample.bam sample_weighted \
+  --read-table sample.reads.csv \
+  --out-format both
+```
+
+This writes `sample_weighted.npz` and `sample_weighted.parquet`. Each valid read adds its `p_fetal_em` value to the bin containing `start`; invalid reads add nothing. `convert` does not produce a CNV plot by itself. To call and plot CNVs, build a reference from suitable, comparably processed control samples, then run prediction:
+
+```bash
+wisecondorx newref controls/*.npz reference.npz --nipt
+wisecondorx predict sample_weighted.npz reference.npz sample_result --plot --bed
+```
+
+The plot is written to `sample_result.plots/` (including `genome_wide.png`); `--bed` also writes CNV result tables. Use an appropriate reference and matching binsize/filters for meaningful calls.
+
 &rarr; Bash recipe at `docs/include/pipeline/convert.sh`
 
 ### Stage (2) Create reference
